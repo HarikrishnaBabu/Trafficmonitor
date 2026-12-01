@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real-Time Traffic Monitor</title>
+<style>
+  :root{--bg:#0b1220;--panel:#121b2e;--line:#1f2b45;--txt:#e6edf7;--mut:#8da0bf;--veh:#38bdf8;--ped:#f59e0b;--oth:#a78bfa;--ok:#22c55e;--bad:#ef4444}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--line);flex-wrap:wrap;gap:10px}
+  h1{font-size:18px;margin:0}
+  .tabs{display:flex;gap:6px}
+  .tab{padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--mut);cursor:pointer;font-weight:600}
+  .tab.active{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+  main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(300px,1fr);gap:14px;padding:14px}
+  @media(max-width:900px){main{grid-template-columns:1fr}}
+  .stage{position:relative;background:#000;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+  video,canvas{display:block;width:100%;height:auto}
+  canvas{position:absolute;inset:0;height:100%}
+  .banner{position:absolute;left:0;right:0;top:0;padding:12px;text-align:center;font-weight:800;font-size:20px;display:none;z-index:5}
+  .banner.school{display:block;background:#facc15;color:#111}
+  .banner.stop{display:block;background:var(--bad);color:#fff}
+  .banner.ped{display:block;background:#fb923c;color:#111}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+  .card h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:0 0 10px}
+  .big{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .stat{background:#0e1627;border-radius:10px;padding:10px;text-align:center}
+  .stat b{display:block;font-size:30px}
+  .stat span{font-size:12px;color:var(--mut)}
+  .veh b{color:var(--veh)}.ped b{color:var(--ped)}.oth b{color:var(--oth)}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  td{padding:4px 0;border-bottom:1px solid var(--line)}
+  td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+  button,select,input{font:inherit}
+  .btn{padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:#1b2742;color:var(--txt);cursor:pointer}
+  .btn:hover{background:#243357}
+  .btn.go{background:#15803d;border-color:#15803d}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+  .mut{color:var(--mut);font-size:13px;line-height:1.5}
+  .speed{text-align:center}
+  .speed .num{font-size:84px;font-weight:800;line-height:1}
+  .speed .unit{color:var(--mut)}
+  .bar{height:12px;background:#0e1627;border-radius:8px;overflow:hidden;margin-top:10px}
+  .bar>div{height:100%;width:0;background:var(--ok);transition:background .3s}
+  .hidden{display:none!important}
+  #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.75);z-index:9;text-align:center;padding:20px}
+  input[type=range]{width:100%}
+</style>
+</head>
+<body>
+<header>
+  <h1>🚦 Real-Time Traffic Monitor</h1>
+  <div class="tabs">
+    <button class="tab active" id="tabMon">Monitoring mode</button>
+    <button class="tab" id="tabDrv">Driver mode</button>
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="stage">
+      <div id="banner" class="banner"></div>
+      <div id="loading">Loading AI models… allow camera access when asked.<br>(First load needs internet.)</div>
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="overlay"></canvas>
+    </div>
+    <p class="mut">FPS: <b id="fps">0</b> · Point your camera at a road, a traffic video on another screen, or a printed/phone image of a sign.</p>
+  </section>
+
+  <aside>
+    <!-- MONITORING PANEL -->
+    <div id="monPanel">
+      <div class="card">
+        <h2>Live in frame</h2>
+        <div class="big">
+          <div class="stat veh"><b id="liveVeh">0</b><span>Vehicles</span></div>
+          <div class="stat ped"><b id="livePed">0</b><span>Pedestrians</span></div>
+          <div class="stat oth"><b id="liveOth">0</b><span>Other objects</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Total crossed the counting line</h2>
+        <div class="big">
+          <div class="stat veh"><b id="totVeh">0</b><span>Vehicles</span></div>
+          <div class="stat ped"><b id="totPed">0</b><span>Pedestrians</span></div>
+          <div class="stat oth"><b id="totOth">0</b><span>Other</span></div>
+        </div>
+        <label class="mut" style="display:block;margin-top:10px">Counting line position
+          <input type="range" id="linePos" min="10" max="90" value="60"></label>
+        <table id="classTable" style="margin-top:8px"></table>
+        <div class="row">
+          <button class="btn" id="resetBtn">Reset counts</button>
+          <button class="btn" id="csvBtn">Export CSV</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- DRIVER PANEL -->
+    <div id="drvPanel" class="hidden">
+      <div class="card speed">
+        <h2>Simulated speed</h2>
+        <div><span class="num" id="spd">0</span> <span class="unit">km/h</span></div>
+        <div class="bar"><div id="spdBar"></div></div>
+        <p class="mut" id="drvStatus">Press Start driving.</p>
+        <div class="row" style="justify-content:center">
+          <button class="btn go" id="driveBtn">Start driving</button>
+          <button class="btn" id="manualBtn" title="Shortcut: S">Simulate school sign (S)</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Teach it the school-zone sign</h2>
+        <p class="mut">1) Hold the sign in front of the camera, click <b>Teach: School sign</b> several times (or hold it) to capture ~30 samples.
+          2) Show a normal road/background, click <b>Teach: Not a sign</b> ~30 times.</p>
+        <div class="row">
+          <button class="btn" id="teachSchool">Teach: School sign (<span id="nSchool">0</span>)</button>
+          <button class="btn" id="teachNone">Teach: Not a sign (<span id="nNone">0</span>)</button>
+          <button class="btn" id="clearTeach">Clear</button>
+        </div>
+        <p class="mut" id="sigConf">Sign confidence: –</p>
+      </div>
+      <div class="card">
+        <h2>Speed settings (km/h)</h2>
+        <div class="row">
+          <label class="mut">Normal <input type="number" id="vNormal" value="60" style="width:70px"></label>
+          <label class="mut">School zone <input type="number" id="vSchool" value="25" style="width:70px"></label>
+        </div>
+        <p class="mut">Also reacts to: <b>stop sign</b> → full stop, <b>close pedestrian</b> → slows to 20 km/h.</p>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.5/dist/knn-classifier.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('overlay'), ctx = canvas.getContext('2d');
+
+const VEHICLES = ['car','motorcycle','bus','truck','bicycle'];
+const COLORS = {veh:'#38bdf8', ped:'#f59e0b', oth:'#a78bfa'};
+const catOf = c => c==='person' ? 'ped' : VEHICLES.includes(c) ? 'veh' : 'oth';
+
+let det, mobilenet, knn, mode = 'mon';
+let tracks = [], nextId = 1;
+const crossed = {veh:0, ped:0, oth:0};
+const byClass = {};
+const events = [];
+let lastFrame = performance.now(), fpsSmooth = 0;
+
+// ---------- Mode switching ----------
+function setMode(m){
+  mode = m;
+  $('tabMon').classList.toggle('active', m==='mon');
+  $('tabDrv').classList.toggle('active', m==='drv');
+  $('monPanel').classList.toggle('hidden', m!=='mon');
+  $('drvPanel').classList.toggle('hidden', m!=='drv');
+  if(m==='mon') $('banner').className='banner';
+}
+$('tabMon').onclick = () => setMode('mon');
+$('tabDrv').onclick = () => setMode('drv');
+
+// ---------- Init ----------
+async function init(){
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720,facingMode:'environment'},audio:false});
+    video.srcObject = stream;
+    await new Promise(r => video.onloadedmetadata = r);
+    await video.play();
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    await tf.ready();
+    [det, mobilenet] = await Promise.all([cocoSsd.load({base:'lite_mobilenet_v2'}), mobilenet_load()]);
+    knn = knnClassifier.create();
+    $('loading').style.display='none';
+    requestAnimationFrame(loop);
+    setInterval(classifySign, 250);
+    requestAnimationFrame(driveLoop);
+  }catch(e){
+    $('loading').innerHTML = 'Could not start: '+e.message+'<br><br>Open this file via <b>http://localhost</b> (see instructions) and allow camera access.';
+  }
+}
+function mobilenet_load(){ return window.mobilenet.load({version:2, alpha:1.0}); }
+
+// ---------- Detection loop ----------
+let latest = [];
+async function loop(){
+  const preds = await det.detect(video, 30, 0.45);
+  latest = preds;
+  const now = performance.now();
+  fpsSmooth = fpsSmooth*0.9 + (1000/(now-lastFrame))*0.1; lastFrame = now;
+  $('fps').textContent = fpsSmooth.toFixed(1);
+  updateTracks(preds);
+  draw(preds);
+  updateStats(preds);
+  reactDriver(preds);
+  requestAnimationFrame(loop);
+}
+
+// ---------- Simple centroid tracker + line crossing ----------
+function lineY(){ return canvas.height * (+$('linePos').value/100); }
+function updateTracks(preds){
+  const used = new Set();
+  const ly = lineY();
+  for(const p of preds){
+    const [x,y,w,h] = p.bbox;
+    const cx = x+w/2, cy = y+h/2, cat = catOf(p.class);
+    let best=null, bd=Infinity;
+    tracks.forEach((t,i)=>{
+      if(used.has(i) || t.cls!==p.class) return;
+      const d = Math.hypot(t.cx-cx, t.cy-cy);
+      if(d<bd){bd=d;best=i;}
+    });
+    const maxD = Math.max(w,h)*0.9 + 40;
+    if(best!==null && bd<maxD){
+      const t = tracks[best]; used.add(best);
+      if(!t.counted && (t.cy-ly)*(cy-ly) < 0){
+        t.counted = true; crossed[cat]++; byClass[p.class]=(byClass[p.class]||0)+1;
+        events.push({time:new Date().toISOString(), id:t.id, class:p.class, category:cat});
+      }
+      Object.assign(t,{cx,cy,missed:0});
+    }else{
+      tracks.push({id:nextId++,cls:p.class,cx,cy,missed:0,counted:false});
+      used.add(tracks.length-1);
+    }
+  }
+  tracks.forEach((t,i)=>{ if(!used.has(i)) t.missed++; });
+  tracks = tracks.filter(t=>t.missed<20);
+}
+
+// ---------- Drawing ----------
+function draw(preds){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.lineWidth = 3; ctx.font = '600 16px system-ui'; ctx.textBaseline='top';
+  for(const p of preds){
+    const [x,y,w,h] = p.bbox, col = COLORS[catOf(p.class)];
+    ctx.strokeStyle = col; ctx.strokeRect(x,y,w,h);
+    const label = `${p.class} ${(p.score*100|0)}%`;
+    const tw = ctx.measureText(label).width+10;
+    ctx.fillStyle = col; ctx.fillRect(x, Math.max(0,y-22), tw, 22);
+    ctx.fillStyle = '#000'; ctx.fillText(label, x+5, Math.max(0,y-20));
+  }
+  if(mode==='mon'){
+    const ly = lineY();
+    ctx.strokeStyle='#22c55e'; ctx.setLineDash([14,10]); ctx.beginPath();
+    ctx.moveTo(0,ly); ctx.lineTo(canvas.width,ly); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle='#22c55e'; ctx.fillText('COUNTING LINE', 10, ly+6);
+  }
+}
+
+// ---------- Stats ----------
+function updateStats(preds){
+  const live = {veh:0,ped:0,oth:0};
+  preds.forEach(p=>live[catOf(p.class)]++);
+  $('liveVeh').textContent=live.veh; $('livePed').textContent=live.ped; $('liveOth').textContent=live.oth;
+  $('totVeh').textContent=crossed.veh; $('totPed').textContent=crossed.ped; $('totOth').textContent=crossed.oth;
+  const rows = Object.entries(byClass).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+  $('classTable').innerHTML = rows || '<tr><td class="mut">No crossings yet</td><td></td></tr>';
+}
+$('resetBtn').onclick = () => {
+  crossed.veh=crossed.ped=crossed.oth=0;
+  for(const k in byClass) delete byClass[k];
+  events.length=0; tracks=[];
+};
+$('csvBtn').onclick = () => {
+  const csv = 'time,id,class,category\n' + events.map(e=>`${e.time},${e.id},${e.class},${e.category}`).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download = 'traffic_counts.csv'; a.click();
+};
+
+// ---------- School-sign learning (KNN on MobileNet features) ----------
+function teach(label, btnId){
+  if(!mobilenet) return;
+  const img = mobilenet.infer(video, true);
+  knn.addExample(img, label);
+  $('nSchool').textContent = knn.getClassExampleCount()['school']||0;
+  $('nNone').textContent = knn.getClassExampleCount()['none']||0;
+}
+let holdTimer;
+function bindTeach(id,label){
+  const b = $(id);
+  b.onclick = () => teach(label);
+  b.onmousedown = () => { holdTimer = setInterval(()=>teach(label), 120); };
+  ['mouseup','mouseleave'].forEach(ev=>b.addEventListener(ev,()=>clearInterval(holdTimer)));
+}
+bindTeach('teachSchool','school'); bindTeach('teachNone','none');
+$('clearTeach').onclick = () => { knn.clearAllClasses(); $('nSchool').textContent=0; $('nNone').textContent=0; };
+
+let schoolHits = 0, schoolLastSeen = 0, manualUntil = 0;
+async function classifySign(){
+  if(!knn || !mobilenet) return;
+  const counts = knn.getClassExampleCount();
+  if(!(counts.school>0 && counts.none>0)){ $('sigConf').textContent='Sign confidence: teach both classes first'; return; }
+  const img = mobilenet.infer(video, true);
+  const res = await knn.predictClass(img, 10);
+  const conf = res.confidences['school']||0;
+  $('sigConf').textContent = 'Sign confidence: '+(conf*100|0)+'%';
+  if(res.label==='school' && conf>=0.85){ schoolHits++; } else schoolHits = 0;
+  if(schoolHits>=2) schoolLastSeen = performance.now();
+}
+function triggerManual(){ manualUntil = performance.now()+8000; }
+$('manualBtn').onclick = triggerManual;
+window.addEventListener('keydown', e => { if(e.key.toLowerCase()==='s') triggerManual(); });
+
+// ---------- Driver simulation ----------
+let driving = false, speed = 0, target = 0, status = '', bannerType = '';
+let stopHoldUntil = 0, pedUntil = 0;
+const HOLD_MS = 6000; // stay in "school zone" this long after sign last seen
+$('driveBtn').onclick = () => {
+  driving = !driving;
+  $('driveBtn').textContent = driving ? 'Stop driving' : 'Start driving';
+  if(!driving) { target = 0; }
+};
+
+function reactDriver(preds){
+  const now = performance.now();
+  for(const p of preds){
+    const [x,y,w,h] = p.bbox;
+    if(p.class==='stop sign' && h > canvas.height*0.12) stopHoldUntil = now + 3500;
+    if(p.class==='person' && h > canvas.height*0.45) pedUntil = now + 2000;
+  }
+}
+
+let lastT = performance.now();
+function driveLoop(){
+  const now = performance.now(), dt = (now-lastT)/1000; lastT = now;
+  const vN = +$('vNormal').value, vS = +$('vSchool').value;
+  const school = (now - schoolLastSeen < HOLD_MS) || now < manualUntil;
+  const stop = now < stopHoldUntil, ped = now < pedUntil;
+
+  if(!driving){ target = 0; status='Parked.'; bannerType=''; }
+  else if(stop){ target = 0; status='🛑 Stop sign detected — stopping'; bannerType='stop'; }
+  else if(school){ target = Math.min(vS, vN); status='🏫 School zone ahead — reducing speed to '+vS+' km/h'; bannerType='school'; }
+  else if(ped){ target = Math.min(20, vN); status='🚶 Pedestrian close ahead — slowing down'; bannerType='ped'; }
+  else { target = vN; status='Road clear — cruising at '+vN+' km/h'; bannerType=''; }
+
+  const rate = speed > target ? 22 : 12; // brake harder than accelerate (km/h per sec)
+  if(speed > target) speed = Math.max(target, speed - rate*dt);
+  else speed = Math.min(target, speed + rate*dt);
+
+  $('spd').textContent = Math.round(speed);
+  $('drvStatus').textContent = status;
+  const bar = $('spdBar');
+  bar.style.width = Math.min(100, speed/Math.max(vN,1)*100)+'%';
+  bar.style.background = bannerType==='school' ? '#facc15' : bannerType==='stop' ? '#ef4444' : bannerType==='ped' ? '#fb923c' : '#22c55e';
+
+  const b = $('banner');
+  if(mode==='drv' && bannerType){
+    b.className = 'banner '+bannerType;
+    b.textContent = bannerType==='school' ? '⚠ SCHOOL ZONE AHEAD — SLOW DOWN' :
+                    bannerType==='stop' ? '🛑 STOP' : '⚠ PEDESTRIAN AHEAD';
+  } else b.className = 'banner';
+  requestAnimationFrame(driveLoop);
+}
+
+init();
+</script>
+</body>
+</html>
